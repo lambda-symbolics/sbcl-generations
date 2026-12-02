@@ -411,6 +411,16 @@ Components compare case-insensitively, which is how Windows compares them."
                      :created-at        (or (getf properties :created-at) 0)
                      :status            :ready))))
 
+(defun generation-foreign-sbcl-version-p (generation)
+  "Return T if GENERATION records a nonempty SBCL version different from this one.
+Read only the loaded metadata. Return NIL for a missing, empty, non-string,
+or matching version. This predicate does not check the core or establish
+compatibility."
+  (let ((saved-version (getf (generation-metadata generation) :sbcl-version)))
+    (and (stringp saved-version)
+         (plusp (length saved-version))
+         (not (string= saved-version (lisp-implementation-version))))))
+
 (defun generation-compatible-p (generation &optional store)
   "Return whether GENERATION has a plausible core for this exact runtime.
 

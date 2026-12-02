@@ -57,6 +57,7 @@
            #:generation-created-at
            #:generation-directory
            #:generation-find
+           #:generation-foreign-sbcl-version-p
            #:generation-identifier
            #:generation-list
            #:generation-load-manifest
@@ -106,6 +107,7 @@
                 #:generation-coordinator-pid
            #:generation-created-at
                 #:generation-find
+                #:generation-foreign-sbcl-version-p
                 #:generation-identifier
                 #:generation-list
                 #:generation-load-manifest

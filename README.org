@@ -93,6 +93,11 @@ The library owns the envelope:
 =generation-compatible-p= refuses a core saved by a different SBCL build, and
 =generation-select= will not choose it.
 
+Use =generation-foreign-sbcl-version-p= to check a loaded generation's
+=:sbcl-version= without accessing the core. It returns true only for a
+nonempty version string different from the running SBCL's version. A false
+result does not imply compatibility.
+
 Everything else belongs to the host. =:metadata= is spliced into the manifest
 flat rather than nested, and =:manifest-version= is the host's number, so a
 host replacing its own reader with this library keeps reading the manifests it

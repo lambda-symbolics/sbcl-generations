@@ -46,6 +46,8 @@ and compatibility paths without spending a fork and a real image save."
                    "every readable generation is listed")
       (test-assert (string= (generation-identifier (first generations)) "beta")
                    "generations are listed newest first")
+      (test-assert (notany #'generation-foreign-sbcl-version-p generations)
+                   "generations saved by this SBCL version are not foreign")
       (test-assert (every #'generation-compatible-p generations)
                    "a generation saved by this runtime is compatible"))
     (test-assert (string= (generation-identifier (generation-find store "alpha"))
@@ -57,25 +59,32 @@ and compatibility paths without spending a fork and a real image save."
                               :source-commit)
                         "aaa")
                  "host metadata survives the manifest round trip")
-    (let ((incompatible (tests--store root)))
-      (declare (ignore incompatible))
+    (let* ((directory (merge-pathnames "gamma/"
+                                       (sbcl-generations::generation-store-root store)))
+           (manifest  (merge-pathnames "manifest.sexp" directory))
+           (record    (list :generation :version 1 :id "gamma"
+                            :core       (namestring (merge-pathnames "image.core" directory))
+                            :created-at 300)))
       (sbcl-generations::store--write-form
-       (merge-pathnames "gamma/manifest.sexp"
-                        (sbcl-generations::generation-store-root store))
-       (list :generation :version 1 :id "gamma"
-             :core         (namestring
-                            (merge-pathnames "gamma/image.core"
-                                             (sbcl-generations::generation-store-root store)))
-             :sbcl-version "0.0.0-not-this-runtime"
-             :created-at   300))
+       manifest (append record '(:sbcl-version "0.0.0-not-this-runtime")))
       (let ((gamma (generation-find store "gamma")))
         (test-assert (not (null gamma))
                      "a generation with a foreign runtime still loads")
-        (test-assert (not (generation-compatible-p gamma))
-                     "a generation saved by another runtime is incompatible")
+        (multiple-value-bind (compatible reason code) (generation-compatible-p gamma)
+          (declare (ignore reason))
+          (test-assert (and (null compatible) (eq code :core-missing))
+                       "the foreign generation has no core"))
         (test-assert (eq (checkpoint-stage (lambda () (generation-select store gamma)))
                          :selection)
-                     "an incompatible generation cannot be selected")))
+                     "an incompatible generation cannot be selected")
+        (delete-file manifest)
+        (test-assert (generation-foreign-sbcl-version-p gamma)
+                     "loaded metadata identifies a foreign SBCL version without either file"))
+      (dolist (version-property '(nil (:sbcl-version "") (:sbcl-version 42)))
+        (sbcl-generations::store--write-form manifest (append record version-property))
+        (test-assert (null (generation-foreign-sbcl-version-p
+                            (generation-load-manifest manifest store)))
+                     "a missing, empty, or non-string version is not a foreign SBCL version")))
     (test-assert (eq (checkpoint-stage
                       (lambda ()
                         (generation-load-manifest
