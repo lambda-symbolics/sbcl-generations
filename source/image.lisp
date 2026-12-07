@@ -8,7 +8,7 @@
 ;;; that record still matches, and the core proves it is the image the record
 ;;; describes by answering a probe before it is installed.
 
-(defparameter *image-record-version* 1
+(defparameter *image-record-version* 2
   "The version of image build records and manifests.")
 
 (defparameter *image-probe-argument*
@@ -40,22 +40,19 @@ check its record against the tree before answering.")
                          :pathname source-root))
     (sort (remove-duplicates (copy-list pathnames) :test #'string=) #'string<)))
 
-(defun image--source-files (source-root pathnames)
-  "Return (PATHNAME BLOB) pairs giving the content identity of PATHNAMES."
-  (source-file-identities (make-source-provenance source-root) pathnames))
-
 (defun image-build-record (source-root &key inputs)
   "Return the exact source and runtime identity of an image of SOURCE-ROOT.
 
-INPUTS is a function of the source root returning the relative pathnames the
-image is built from. Each is identified by its current byte content hash. Git
-and Jujutsu provenance is selected by MAKE-SOURCE-PROVENANCE."
-  (let* ((source-root (uiop:ensure-directory-pathname source-root))
-         (source      (make-source-provenance source-root))
-         (pathnames   (image--inputs source-root inputs)))
+The record includes the canonical source root. INPUTS takes that root and returns
+relative pathnames. Each input is identified by the hash of the current bytes.
+MAKE-SOURCE-PROVENANCE selects the provenance for the source tree."
+  (let* ((source    (make-source-provenance (uiop:ensure-directory-pathname source-root)))
+         (root      (source-root source))
+         (pathnames (image--inputs root inputs)))
     (append
      (list :sbcl-generations-image
-           :version *image-record-version*
+           :version        *image-record-version*
+           :source-root    (uiop:native-namestring root)
            :source-commit  (source-revision source)
            :source-clean-p (source-clean-p source :paths pathnames)
            :source-files   (source-file-identities source pathnames))
@@ -73,13 +70,25 @@ and Jujutsu provenance is selected by MAKE-SOURCE-PROVENANCE."
               value)
        (= (length value) (length (remove-duplicates value :key #'first :test #'string=)))))
 
+(defun image--source-root-p (value)
+  "Return true if VALUE is the native namestring of an absolute directory pathname."
+  (and (stringp value)
+       (plusp (length value))
+       (handler-case
+           (let ((pathname (uiop:parse-native-namestring value)))
+             (and (uiop:absolute-pathname-p pathname)
+                  (uiop:directory-pathname-p pathname)
+                  (not (wild-pathname-p pathname))))
+         (error () nil))))
+
 (defun image-build-record-p (value)
-  "Return true when VALUE is a complete image build record."
+  "Return true if VALUE is a complete image build record."
   (not (null
         (and (consp value)
              (eq (first value) :sbcl-generations-image)
              (handler-case (evenp (list-length (rest value))) (type-error () nil))
              (eql (getf (rest value) :version) *image-record-version*)
+             (image--source-root-p (getf (rest value) :source-root))
              (let ((commit (getf (rest value) :source-commit)))
                (and (stringp commit) (plusp (length commit))))
              (typep (getf (rest value) :source-clean-p) 'boolean)
@@ -89,25 +98,28 @@ and Jujutsu provenance is selected by MAKE-SOURCE-PROVENANCE."
                    always (stringp (getf (rest value) key)))))))
 
 (defun image-build-record-compatible-p (record source-root &key inputs)
-  "Return true when RECORD exactly matches SOURCE-ROOT's inputs and this runtime."
-  (not (null
-        (handler-case
-            (let ((source-root (uiop:ensure-directory-pathname source-root))
-                  (files       (and (image-build-record-p record)
-                                    (getf (rest record) :source-files))))
-              (and files
-                   (loop for (key value) on (generation--runtime-properties)
-                           by #'generations--plist-next
-                         always (equal (getf (rest record) key) value))
-                   (equal (mapcar #'first files) (image--inputs source-root inputs))
-                   (equal files (image--source-files source-root (mapcar #'first files)))))
-          (error ()
-            nil)))))
+  "Return true if RECORD matches the canonical source root, inputs and runtime."
+  (and (image-build-record-p record)
+       (handler-case
+           (let* ((properties (rest record))
+                  (source     (make-source-provenance (uiop:ensure-directory-pathname source-root)))
+                  (root       (source-root source))
+                  (files      (getf properties :source-files))
+                  (paths      (mapcar #'first files)))
+             (and (string= (getf properties :source-root) (uiop:native-namestring root))
+                  (loop for (key value) on (generation--runtime-properties)
+                          by #'generations--plist-next
+                        always (equal (getf properties key) value))
+                  (equal paths (image--inputs root inputs))
+                  (equal files (source-file-identities source paths))))
+         (error ()
+           nil))))
 
 (defun image-probe-record (record)
   "Return the exact identity an image built from RECORD reports when probed."
   (list :sbcl-generations-image-probe
-        :version *image-record-version*
+        :version       *image-record-version*
+        :source-root   (getf (rest record) :source-root)
         :source-commit (getf (rest record) :source-commit)
         :source-files  (getf (rest record) :source-files)))
 
@@ -124,7 +136,9 @@ single form; NIL is returned for a missing or malformed manifest."
       (let ((manifest (image-manifest-pathname core-pathname)))
         (when (probe-file manifest)
           (let ((form (funcall read-function manifest)))
-            (when (and (consp form) (eq (first form) :sbcl-generations-image-manifest))
+            (when (and (consp form)
+                       (eq (first form) :sbcl-generations-image-manifest)
+                       (eql (getf (rest form) :version) *image-record-version*))
               (let ((record (getf (rest form) :record)))
                 (and (image-build-record-p record) record))))))
     (error ()

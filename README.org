@@ -158,8 +158,9 @@ host can boot it instead of loading the tree again:
  :inputs (lambda (root) (list "app.asd" "src/main.lisp")))
 #+END_SRC
 
-=image-build-record= names every input by its Git content hash together with
-the runtime identity a generation records. =image-install= saves the image by
+The build record contains the canonical source root, the content hash of each
+input, and the runtime identity. Rebuild the image if the source tree moves,
+even if the inputs have the same hashes. =image-install= saves the image by
 fork where the host can fork and one Lisp thread is alive, and otherwise runs
 the =:fresh-process-command= argv, whose process loads the source and calls
 =image-save=. The saved core is booted with the source root and
