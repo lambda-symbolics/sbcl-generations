@@ -6,4 +6,5 @@
 
 (asdf:defsystem #:sbcl-generations-check-tools
   :description "The devel tools loaded for sbcl-generations's source checks."
-  :depends-on  (#:cheque))
+  ;; Qlot omits FLEXI-STREAMS, which CL-UNICODE uses to generate missing tables.
+  :depends-on  (#:cheque #:flexi-streams))
