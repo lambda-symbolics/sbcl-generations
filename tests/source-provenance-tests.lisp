@@ -178,7 +178,7 @@
                               (sbcl-generations:make-source-provenance tree)))))
      "a real jj failure signals instead of falling back to colocated Git")))
 
-(defun tests--source-fresh-command (tree temporary)
+(defun tests--source-fresh-command (tree temporary runtime-policy)
   "Return a clean-process saver command using this library's registered sources."
   (let* ((script (make-pathname :type "lisp" :defaults temporary))
          (directories
@@ -198,7 +198,8 @@
                       (sbcl-generations:image-save
                        ,temporary
                        (sbcl-generations:image-build-record
-                        ,tree :inputs #'sbcl-generations/tests::tests--image-inputs)
+                         ,tree :inputs         #'sbcl-generations/tests::tests--image-inputs
+                               :runtime-policy ,runtime-policy)
                        :inputs   #'sbcl-generations/tests::tests--image-inputs
                        :toplevel (lambda (arguments) (declare (ignore arguments))))))
         (let ((*package* (find-package :cl-user)) (*print-readably* t))
@@ -208,17 +209,26 @@
           "--no-sysinit" "--no-userinit" "--load" (namestring script))))
 
 (defun tests--source-fresh-image (root kind)
-  "Build and probe an actual image from a clean saver process."
-  (let* ((tree (tests--source-fixture (merge-pathnames "tree/" root) kind))
-         (core (merge-pathnames "installed/image.core" root)))
+  "Test that a fresh saver embeds the source provenance and runtime policy."
+  (let* ((tree           (tests--source-fixture (merge-pathnames "tree/" root) kind))
+         (core           (merge-pathnames "installed/image.core" root))
+         (runtime-policy (if (eq kind :git) :os-version-independent :strict)))
     (tests--source-write tree "b.lisp" "(b)")
     (tests--source-commit tree kind)
     (image-install tree core :inputs      #'tests--image-inputs
                    :toplevel              (lambda (arguments) (declare (ignore arguments)))
                    :saver                 :fresh-process
+                   :runtime-policy        runtime-policy
                    :fresh-process-command (lambda (temporary)
-                                            (tests--source-fresh-command tree temporary))
+                                            (tests--source-fresh-command tree temporary
+                                                                         runtime-policy))
                    :probe-runner          (tests--image-runner))
+    (when (eq kind :git)
+      (let ((properties (rest (image-installed-record core))))
+        (test-assert (eql (getf properties :version) 3)
+                     "The fresh saver and its manifest use protocol version 3.")
+        (test-assert (eq (getf properties :runtime-policy) :os-version-independent)
+                     "The portable runtime policy is recorded for the fresh save.")))
     (test-assert (equal core (image-current-core core tree :inputs #'tests--image-inputs))
                  "a fresh saver embeds matching source provenance")
     (test-assert (search (generation-core-probe-output

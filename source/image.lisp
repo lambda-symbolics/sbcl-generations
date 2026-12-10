@@ -8,9 +8,6 @@
 ;;; that record still matches, and the core proves it is the image the record
 ;;; describes by answering a probe before it is installed.
 
-(defparameter *image-record-version* 2
-  "The version of image build records and manifests.")
-
 (defparameter *image-probe-argument*
   "--sbcl-generations-internal-image-probe"
   "The private argument an image answers with its build identity.
@@ -40,23 +37,35 @@ check its record against the tree before answering.")
                          :pathname source-root))
     (sort (remove-duplicates (copy-list pathnames) :test #'string=) #'string<)))
 
-(defun image-build-record (source-root &key inputs)
-  "Return the exact source and runtime identity of an image of SOURCE-ROOT.
+(defun image-build-record (source-root &key inputs (runtime-policy :strict))
+  "Return the source and build runtime identity of an image of SOURCE-ROOT.
 
-The record includes the canonical source root. INPUTS takes that root and returns
-relative pathnames. Each input is identified by the hash of the current bytes.
-MAKE-SOURCE-PROVENANCE selects the provenance for the source tree."
-  (let* ((source    (make-source-provenance (uiop:ensure-directory-pathname source-root)))
+The record contains the canonical source root. INPUTS takes that root and returns
+relative pathnames. The record identifies the current bytes of each input by hash.
+RUNTIME-POLICY is :STRICT or :OS-VERSION-INDEPENDENT. Both policies record the OS
+version of the builder. :OS-VERSION-INDEPENDENT omits the OS-version comparison."
+  (let* ((version   (case runtime-policy
+                      (:strict
+                       2)
+                      (:os-version-independent
+                       3)
+                      (otherwise
+                       (generations--fail :validation
+                                          (format nil "Unknown image runtime policy ~S."
+                                                  runtime-policy)))))
+         (source    (make-source-provenance (uiop:ensure-directory-pathname source-root)))
          (root      (source-root source))
          (pathnames (image--inputs root inputs)))
     (append
      (list :sbcl-generations-image
-           :version        *image-record-version*
+           :version        version
            :source-root    (uiop:native-namestring root)
            :source-commit  (source-revision source)
            :source-clean-p (source-clean-p source :paths pathnames)
            :source-files   (source-file-identities source pathnames))
-     (generation--runtime-properties))))
+     (generation--runtime-properties)
+     (when (eq runtime-policy :os-version-independent)
+       (list :runtime-policy runtime-policy)))))
 
 (defun image--source-files-p (value)
   "Return true when VALUE is a non-empty list of unique (PATHNAME BLOB) string pairs."
@@ -81,24 +90,38 @@ MAKE-SOURCE-PROVENANCE selects the provenance for the source tree."
                   (not (wild-pathname-p pathname))))
          (error () nil))))
 
+(defun image--properties-p (value)
+  "Return true if VALUE is a proper plist with unique keyword keys."
+  (and (handler-case (evenp (list-length value)) (type-error () nil))
+       (let ((keys (loop for (key nil) on value by #'generations--plist-next collect key)))
+         (and (every #'keywordp keys)
+              (= (length keys) (length (remove-duplicates keys)))))))
+
 (defun image-build-record-p (value)
   "Return true if VALUE is a complete image build record."
   (not (null
         (and (consp value)
              (eq (first value) :sbcl-generations-image)
-             (handler-case (evenp (list-length (rest value))) (type-error () nil))
-             (eql (getf (rest value) :version) *image-record-version*)
-             (image--source-root-p (getf (rest value) :source-root))
-             (let ((commit (getf (rest value) :source-commit)))
-               (and (stringp commit) (plusp (length commit))))
-             (typep (getf (rest value) :source-clean-p) 'boolean)
-             (image--source-files-p (getf (rest value) :source-files))
-             (loop for (key nil) on (generation--runtime-properties)
-                     by #'generations--plist-next
-                   always (stringp (getf (rest value) key)))))))
+             (image--properties-p (rest value))
+             (let ((properties (rest value)))
+               (and (case (getf properties :version)
+                       (2
+                        (not (get-properties properties '(:runtime-policy))))
+                       (3
+                        (eq (getf properties :runtime-policy) :os-version-independent)))
+                    (image--source-root-p (getf properties :source-root))
+                    (let ((commit (getf properties :source-commit)))
+                      (and (stringp commit) (plusp (length commit))))
+                    (typep (getf properties :source-clean-p) 'boolean)
+                    (image--source-files-p (getf properties :source-files))
+                    (loop for (key nil) on (generation--runtime-properties)
+                            by #'generations--plist-next
+                          always (stringp (getf properties key)))))))))
 
 (defun image-build-record-compatible-p (record source-root &key inputs)
-  "Return true if RECORD matches the canonical source root, inputs and runtime."
+  "Return true if the canonical source root, inputs and runtime match RECORD.
+
+Use the runtime policy stored in RECORD."
   (and (image-build-record-p record)
        (handler-case
            (let* ((properties (rest record))
@@ -109,19 +132,29 @@ MAKE-SOURCE-PROVENANCE selects the provenance for the source tree."
              (and (string= (getf properties :source-root) (uiop:native-namestring root))
                   (loop for (key value) on (generation--runtime-properties)
                           by #'generations--plist-next
-                        always (equal (getf properties key) value))
+                          always (or (and (eq key :operating-system-version)
+                                          (eq (getf properties :runtime-policy)
+                                              :os-version-independent))
+                                     (equal (getf properties key) value)))
                   (equal paths (image--inputs root inputs))
                   (equal files (source-file-identities source paths))))
          (error ()
            nil))))
 
 (defun image-probe-record (record)
-  "Return the exact identity an image built from RECORD reports when probed."
-  (list :sbcl-generations-image-probe
-        :version       *image-record-version*
-        :source-root   (getf (rest record) :source-root)
-        :source-commit (getf (rest record) :source-commit)
-        :source-files  (getf (rest record) :source-files)))
+  "Return the probe response for the build record RECORD."
+  (unless (image-build-record-p record)
+    (generations--fail :probe "Invalid image build record."))
+  (let* ((properties (rest record))
+         (version    (getf properties :version)))
+    (append (list :sbcl-generations-image-probe
+                  :version       version
+                  :source-root   (getf properties :source-root)
+                  :source-commit (getf properties :source-commit)
+                  :source-files  (getf properties :source-files))
+            (when (eql version 3)
+              (list :runtime-policy           (getf properties :runtime-policy)
+                    :operating-system-version (getf properties :operating-system-version))))))
 
 (defun image-manifest-pathname (core-pathname)
   "Return the manifest pathname beside an installed image CORE-PATHNAME."
@@ -138,9 +171,12 @@ single form; NIL is returned for a missing or malformed manifest."
           (let ((form (funcall read-function manifest)))
             (when (and (consp form)
                        (eq (first form) :sbcl-generations-image-manifest)
-                       (eql (getf (rest form) :version) *image-record-version*))
+                       (image--properties-p (rest form))
+                       (not (get-properties (rest form) '(:runtime-policy))))
               (let ((record (getf (rest form) :record)))
-                (and (image-build-record-p record) record))))))
+                (and (image-build-record-p record)
+                     (eql (getf (rest form) :version) (getf (rest record) :version))
+                     record))))))
     (error ()
       nil)))
 
@@ -170,6 +206,8 @@ and PREPARE runs first so the host can clear process-specific state. This never
 returns; a failure exits with status 1."
   (handler-case
       (progn
+        (unless (image-build-record-p record)
+          (generations--fail :save "Invalid image build record."))
         (setf *image-build-record* record
               *image-inputs-function* inputs
               *image-toplevel-function* toplevel
@@ -209,29 +247,30 @@ returns; a failure exits with status 1."
   nil)
 
 (defun image-install (source-root core-pathname
-                      &key inputs toplevel prepare (saver :automatic)
+                      &key inputs toplevel prepare (saver :automatic) (runtime-policy :strict)
                            fresh-process-command probe-runner
                            (probe-argument *image-probe-argument*)
                            (publish-function #'image--publish-core)
                            (write-function #'store--write-form))
   "Build, probe, and atomically install an image of SOURCE-ROOT at CORE-PATHNAME.
 
-SAVER :AUTOMATIC forks this process where the host can fork and only one Lisp
-thread is alive; :FRESH-PROCESS, and every host without fork, runs the argv
-FRESH-PROCESS-COMMAND returns for the temporary core pathname, whose process
-must load the source and call IMAGE-SAVE with the same PROBE-ARGUMENT. The
-saved core is booted through PROBE-RUNNER and must report this record, the inputs must be unchanged
-afterwards, and only then does PUBLISH-FUNCTION move the core into place and
-WRITE-FUNCTION write its manifest. INPUTS, TOPLEVEL and PREPARE are as for
-IMAGE-SAVE. Failures signal CHECKPOINT-ERROR with stages :SOURCE, :FORK, :SAVE,
-:PROBE and :PUBLISH. Return CORE-PATHNAME."
+With SAVER :AUTOMATIC, save by fork if the host supports fork. Saving by fork
+requires one live Lisp thread. Otherwise, or with SAVER :FRESH-PROCESS, run
+the argv returned by FRESH-PROCESS-COMMAND for the temporary core pathname.
+That process must call IMAGE-SAVE with the same PROBE-ARGUMENT and a build
+record made with the same RUNTIME-POLICY. The policy defaults to :STRICT.
+Boot the saved core through PROBE-RUNNER and require the expected probe response.
+If the inputs are unchanged, install the core with PUBLISH-FUNCTION and write
+the manifest with WRITE-FUNCTION. INPUTS, TOPLEVEL and PREPARE are as for
+IMAGE-SAVE. Failures signal CHECKPOINT-ERROR. Return CORE-PATHNAME."
   (let* ((source-root   (uiop:ensure-directory-pathname source-root))
          (core-pathname (pathname core-pathname))
          (temporary     (make-pathname :name     (format nil ".~A.~D" (pathname-name core-pathname)
                                                          (sb-posix:getpid))
                                        :type     "core"
                                        :defaults core-pathname))
-         (record        (image-build-record source-root :inputs inputs))
+         (record        (image-build-record source-root :inputs         inputs
+                                                        :runtime-policy runtime-policy))
          (fork-p        (and (eq saver :automatic) (image--fork-available-p))))
     (unless (functionp toplevel)
       (generations--fail :validation "An image needs a TOPLEVEL function."))
@@ -266,7 +305,8 @@ IMAGE-SAVE. Failures signal CHECKPOINT-ERROR with stages :SOURCE, :FORK, :SAVE,
                          :record         record
                          :runner         (or probe-runner (make-sbcl-core-probe-runner))
                          :probe-argument probe-argument)
-           (unless (equal record (image-build-record source-root :inputs inputs))
+           (unless (equal record (image-build-record source-root :inputs         inputs
+                                                                 :runtime-policy runtime-policy))
              (generations--fail :source   "The image inputs changed while it was built."
                                 :pathname source-root))
            (handler-case
@@ -275,7 +315,7 @@ IMAGE-SAVE. Failures signal CHECKPOINT-ERROR with stages :SOURCE, :FORK, :SAVE,
                  (funcall write-function
                           (image-manifest-pathname core-pathname)
                           (list :sbcl-generations-image-manifest
-                                :version *image-record-version*
+                                :version (getf (rest record) :version)
                                 :core     (namestring core-pathname)
                                 :built-at (get-universal-time)
                                 :record   record)))

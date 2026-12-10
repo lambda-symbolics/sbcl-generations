@@ -172,6 +172,26 @@ its manifest. =image-current-core= compares the manifest with the tree without
 booting anything, and =image-running-build-record= returns the record inside a
 booted image. =:prepare= clears host state in the saver before the save.
 
+** Runtime policy
+
+=:runtime-policy= defaults to =:strict= for =image-install= and
+=image-build-record=. Both policies record the actual OS version of the builder.
+Pass =:runtime-policy :os-version-independent= for prebuilt images that you
+intend to run across OS releases. The portable policy skips the OS-version
+comparison. It still requires a match for the SBCL version, OS family,
+architecture, canonical source root and input file identities. Retained
+generations use their own strict runtime checks.
+
+Strict prebuilt images use protocol version 2 without a =:runtime-policy=
+field. Portable prebuilt images use version 3 for the manifest, build record
+and probe response. The portable build record and probe response include the
+policy and the OS version of the builder. The outer manifest version must
+match the version of the nested build record.
+
+In a fresh-process saver, call =image-build-record= with the same policy that
+you passed to =image-install=. Pass that record to =image-save=. Probes use the
+policy in the saved build record. They take no policy argument.
+
 ** Source provenance
 
 Use the same source protocol for application-specific build records:
@@ -202,9 +222,9 @@ format in Git trees and uses streaming SHA1 Git blob hashes elsewhere.
 An unversioned directory has revision ="unversioned"= and is never clean.
 Its image records still compare exact input bytes. Deterministic Git metadata
 provided by build systems, including stat-less read-only Nix indexes, uses the
-Git backend without an index refresh. Build-record and probe formats are
-unchanged. Fresh savers and booted-core probes select provenance directly from
-the supplied source root; hosts need no dynamic backend bindings.
+Git backend without an index refresh. Fresh savers and booted-core probes
+select provenance directly from the supplied source root. Hosts need no
+dynamic backend bindings.
 
 * Development
 
