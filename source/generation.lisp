@@ -432,14 +432,15 @@ This static check does not replace boot-probing a core before publication."
   (block nil
     (let ((stage :manifest-unreadable))
       (handler-case
-          (let* ((reader   (if store
-                               (generation-store-read-function store)
-                               #'store--read-form))
-                 (manifest (funcall reader
-                                    (generation-manifest-pathname generation))))
-            (unless manifest
-              (return (values nil "Manifest is missing or empty."
-                              :manifest-unreadable)))
+          (let* ((path (generation-manifest-pathname generation))
+                 (properties
+                   (if store
+                       (generation-metadata (generation-load-manifest path store))
+                       (rest (store--read-form path)))))
+            (unless (and (equal (getf properties :id) (generation-identifier generation))
+                         (equal (pathname (getf properties :core))
+                                (generation-core-pathname generation)))
+              (return (values nil "Manifest identity has changed." :manifest-unreadable)))
             (setf stage :core-unreadable)
             (unless (probe-file (generation-core-pathname generation))
               (return (values nil "Core file is missing." :core-missing)))
@@ -455,7 +456,7 @@ This static check does not replace boot-probing a core before publication."
             (setf stage :manifest-unreadable)
             (loop for (key current) on (generation--runtime-properties)
                     by #'generations--plist-next
-                  for saved = (getf (rest manifest) key)
+                  for saved = (getf properties key)
                   unless (equal saved current)
                     do (return-from generation-compatible-p
                          (values nil

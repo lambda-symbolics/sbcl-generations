@@ -417,6 +417,24 @@ publishes it independently of the supervised restart mechanism."
       (test-assert (eq generation (generation-select store generation))
                    "selection works after synchronous reaping"))))
 
+(defun tests--stale-selection (root)
+  "Reject a changed manifest without replacing an earlier selection."
+  (let* ((store    (tests--store root))
+         (manifest (tests--publish-fake store "candidate"))
+         (cached   (generation-load-manifest manifest store)))
+    (generation-select store (generation-load-manifest (tests--publish-fake store "prior") store))
+    (dolist (key '(:id :core))
+      (let ((record (copy-list (generation-metadata cached))))
+        (setf (getf record key)
+              (ecase key
+                (:id "different")
+                (:core (namestring (merge-pathnames "other.core" manifest)))))
+        (sbcl-generations::store--write-form manifest (cons :generation record))
+        (test-assert (eq :selection (checkpoint-stage (lambda () (generation-select store cached))))
+                     "the cached and retained identities must match")
+        (test-assert (string= "prior" (generation-identifier (generation-selected store)))
+                     "the previous generation is still selected")))))
+
 (defun run-tests ()
   "Run every sbcl-generations regression test."
   (setf *test-count* 0)
@@ -426,6 +444,7 @@ publishes it independently of the supervised restart mechanism."
            (tests--manifests (merge-pathnames "manifests/" root))
            (tests--compatibility-reasons (merge-pathnames "compatibility/" root))
            (tests--selection (merge-pathnames "selection/" root))
+           (tests--stale-selection (merge-pathnames "stale/" root))
            (tests--publication-collision (merge-pathnames "collision/" root))
            #-win32
            (tests--watcher-failure (merge-pathnames "watcher/" root))
