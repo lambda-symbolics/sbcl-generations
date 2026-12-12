@@ -106,7 +106,7 @@ Return two values: true in the coordinator child, and the coordinator identifier
 in the parent."
   (let ((coordinator-p   nil)
         (coordinator-pid nil))
-    (ensure-directories-exist (generation-directory generation))
+    (generation--claim generation :save)
     (setf *checkpoint-in-progress-p* t)
     (handler-case
         (let ((pid (sb-posix:fork)))

@@ -75,9 +75,11 @@ entry point you supplied with the command-line arguments.
 
 * Publication order
 
-The core is renamed over its final name, then described by its manifest, then
-named by the selection pointer, each written atomically. An interruption at
-any point leaves the previous selection intact.
+Use a fresh identifier for every save, including retries after failure. The
+saver and publisher each claim their stage once per generation directory.
+Publication renames the core to its unused final name, writes the manifest,
+then replaces the selection pointer. An interruption leaves the previous
+selection intact.
 
 * Manifests and host metadata
 

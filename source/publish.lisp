@@ -106,11 +106,33 @@ describes is the core saying so when booted."
 
 ;;;; -- Publication --
 
+(defun generation--claim (generation stage)
+  "Exclusively claim a fresh save or publication, including across processes.
+
+Keep both markers until the generation directory is retired. A supervisor
+reopens the save reservation but must claim publication independently."
+  (let* ((directory (generation-directory generation))
+         (marker    (merge-pathnames (ecase stage
+                                       (:save ".save-claim")
+                                       (:publish ".publish-claim"))
+                                     directory)))
+    (ensure-directories-exist marker)
+    (when (or (probe-file (generation-core-pathname generation))
+              (probe-file (generation-manifest-pathname generation))
+              (and (eq stage :save)
+                   (probe-file (generation-temporary-core-pathname generation)))
+              (not (with-open-file (stream marker :direction :output
+                                                  :if-exists nil
+                                                  :if-does-not-exist :create)
+                     (not (null stream)))))
+      (generations--fail stage "Generation identifier is already in use."
+                         :pathname directory))))
+
 (defun generation-publish (store generation &key probe-runner)
   "Validate and publish GENERATION's core, manifest, and selection pointer.
 
 The order matters. The core is probed while it is still unpublished, then
-renamed over its final name, then described by its manifest, and only then named
+renamed to a fresh final name, then described by its manifest, and only then named
 by the selection pointer. An interruption at any point leaves the previous
 selection intact."
   (let ((runner (or probe-runner (make-sbcl-core-probe-runner))))
@@ -123,6 +145,7 @@ selection intact."
       (when validator
         (funcall validator generation)))
     (generation--validate-core-probe generation runner)
+    (generation--claim generation :publish)
     (uiop:rename-file-overwriting-target
      (generation-temporary-core-pathname generation)
      (generation-core-pathname generation))

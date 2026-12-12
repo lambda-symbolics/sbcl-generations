@@ -358,6 +358,40 @@ publishes it independently of the supervised restart mechanism."
                    "the watcher clears the in-progress flag")))
   nil)
 
+(defclass tests--matching-runner (sbcl-generations:generation-core-probe-runner)
+  ()
+  (:documentation "Return the expected probe response for a placeholder core."))
+
+(defmethod sbcl-generations:generation-core-probe-run
+    ((runner tests--matching-runner) generation)
+  (generation-core-probe-output (sbcl-generations:generation-core-probe-record generation)))
+
+(defun tests--publication-collision (root)
+  "Protect the selected artifact against duplicate publication and failed writes."
+  (let* ((store    (tests--store root))
+         (manifest (tests--publish-fake store "first"))
+         (original (generation-load-manifest manifest store))
+         (record   (uiop:read-file-string manifest))
+         (runner   (make-instance 'tests--matching-runner)))
+    (generation-select store original)
+    (flet ((publish (target id)
+             (let ((pending (sbcl-generations:generation-recreate-pending
+                             target :identifier id :created-at 200)))
+               (tests--write-core (sbcl-generations:generation-temporary-core-pathname pending) 64)
+               (generation-publish target pending :probe-runner runner))))
+      (test-assert (eq :publish (checkpoint-stage (lambda () (publish store "first"))))
+                   "a complete generation cannot be published over")
+      (let ((failing (tests--store root :write-function
+                                   (lambda (path form)
+                                     (declare (ignore path form))
+                                     (throw 'write-failed :failed)))))
+        (test-assert (eq :failed (catch 'write-failed (publish failing "second")))
+                     "the fresh publication reached the manifest writer")))
+    (test-assert (and (string= record (uiop:read-file-string manifest))
+                      (string= "first" (generation-identifier (generation-selected store)))
+                      (generation-compatible-p original store))
+                 "the original manifest, selection and full-sized core survived")))
+
 (defun run-tests ()
   "Run every sbcl-generations regression test."
   (setf *test-count* 0)
@@ -367,6 +401,7 @@ publishes it independently of the supervised restart mechanism."
            (tests--manifests (merge-pathnames "manifests/" root))
            (tests--compatibility-reasons (merge-pathnames "compatibility/" root))
            (tests--selection (merge-pathnames "selection/" root))
+           (tests--publication-collision (merge-pathnames "collision/" root))
            (tests--backend-validation (merge-pathnames "validation/" root))
            (tests--single-thread-preflight)
            (tests--restart-checkpoint (merge-pathnames "restart/" root))

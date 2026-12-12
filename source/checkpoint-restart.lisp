@@ -119,8 +119,7 @@ artifact, attempts the resume hook when validation completed, and exits one."
                           (copy-list (funcall metadata
                                               (generation-identifier generation)
                                               value)))))
-                (ensure-directories-exist
-                 (generation-temporary-core-pathname generation))
+                (generation--claim generation :save)
                 (when ready-function
                   (funcall ready-function generation))
                 (setf (checkpoint-restart--pending-generation backend) nil
