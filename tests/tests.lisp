@@ -417,6 +417,28 @@ publishes it independently of the supervised restart mechanism."
       (test-assert (eq generation (generation-select store generation))
                    "selection works after synchronous reaping"))))
 
+(defun tests--direct-lookup (root)
+  "Count reads for a canonical hit and exercise a legacy directory."
+  (let* ((reads 0)
+         (store (tests--store root :read-function
+                              (lambda (path)
+                                (incf reads)
+                                (sbcl-generations::store--read-form path)))))
+    (dotimes (index 50)
+      (tests--publish-fake store (format nil "id~D" index) :bytes 16))
+    (test-assert (and (generation-find store "id49") (= 1 reads))
+                 "a canonical hit requires one manifest read")
+    (let* ((manifest (tests--publish-fake store "legacy" :bytes 16))
+           (record (sbcl-generations::store--read-form manifest)))
+      (setf (getf (rest record) :id) "elsewhere")
+      (sbcl-generations::store--write-form manifest record)
+      (test-assert (and (null (generation-find store "legacy"))
+                        (generation-find store "elsewhere"))
+                   "lookup checks identity and supports noncanonical layouts")
+      (sbcl-generations::store--write-form manifest :invalid)
+      (test-assert (null (generation-find store "legacy"))
+                   "an invalid direct manifest is skipped"))))
+
 (defun tests--stale-selection (root)
   "Reject a changed manifest without replacing an earlier selection."
   (let* ((store    (tests--store root))
@@ -445,6 +467,7 @@ publishes it independently of the supervised restart mechanism."
            (tests--compatibility-reasons (merge-pathnames "compatibility/" root))
            (tests--selection (merge-pathnames "selection/" root))
            (tests--stale-selection (merge-pathnames "stale/" root))
+           (tests--direct-lookup (merge-pathnames "lookup/" root))
            (tests--publication-collision (merge-pathnames "collision/" root))
            #-win32
            (tests--watcher-failure (merge-pathnames "watcher/" root))

@@ -28,10 +28,22 @@ working after that."
         nil)))
 
 (defun generation-find (store identifier)
-  "Return STORE's retained generation IDENTIFIER, or NIL when it is unknown."
-  (find identifier (generation-list store)
-        :key  #'generation-identifier
-        :test #'string=))
+  "Return the retained generation, preferring its canonical directory.
+
+Fall back to newest-first search for legacy layouts and nonportable IDs."
+  (or (when (generation--plain-identifier-p identifier)
+        (handler-case
+            (let* ((manifest (merge-pathnames (format nil "~A/manifest.sexp" identifier)
+                                              (generation-store-root store)))
+                   (generation (and (probe-file manifest)
+                                    (generation-load-manifest manifest store))))
+              (and generation
+                   (string= identifier (generation-identifier generation))
+                   generation))
+          (error () nil)))
+      (find identifier (generation-list store)
+            :key  #'generation-identifier
+            :test #'string=)))
 
 (defun generation--select-form (generation)
   "Return the pointer form naming GENERATION as the next boot."
