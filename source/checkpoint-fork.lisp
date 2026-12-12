@@ -99,6 +99,17 @@ on the saver and then publishes, and it exits without returning to any host code
     (setf *checkpoint-in-progress-p* nil))
   nil)
 
+(defun checkpoint--start-watcher (generation pid &optional (start #'make-thread))
+  "Reap PID synchronously if no thread can take responsibility for it."
+  (flet ((watch () (checkpoint--watch-coordinator generation pid)))
+    (handler-case
+        (funcall start #'watch :name (format nil "sbcl-generations checkpoint ~A"
+                                             (generation-identifier generation)))
+      (serious-condition (condition)
+        (watch)
+        (warn "Waited for checkpoint ~A synchronously after watcher startup failed: ~A"
+              (generation-identifier generation) condition)))))
+
 (defun checkpoint--fork (generation)
   "Fork the coordinator for GENERATION and report which process this is.
 
@@ -200,10 +211,7 @@ in the parent."
       (coordinator-p
        (checkpoint--coordinate backend generation))
       (coordinator-pid
-       (make-thread (lambda ()
-                      (checkpoint--watch-coordinator generation coordinator-pid))
-                    :name (format nil "sbcl-generations checkpoint ~A"
-                                  (generation-identifier generation)))
+       (checkpoint--start-watcher generation coordinator-pid)
        (when failure
          (warn 'checkpoint-resume-warning
                :generation-identifier (generation-identifier generation)

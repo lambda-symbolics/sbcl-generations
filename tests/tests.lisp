@@ -392,6 +392,31 @@ publishes it independently of the supervised restart mechanism."
                       (generation-compatible-p original store))
                  "the original manifest, selection and full-sized core survived")))
 
+#-win32
+(defun tests--watcher-failure (root)
+  "Exercise the synchronous fallback with a real coordinator exit."
+  (let* ((store (tests--store root))
+         (generation (generation-load-manifest (tests--publish-fake store "saved") store))
+         (sbcl-generations:*checkpoint-in-progress-p* t)
+         (warned nil))
+    (assert (checkpoint-single-threaded-p))
+    (let ((pid (sb-posix:fork)))
+      (when (zerop pid)
+        (sb-posix:_exit 0))
+      (setf (generation-status generation) :pending)
+      (handler-bind ((warning (lambda (warning)
+                                (setf warned t)
+                                (muffle-warning warning))))
+        (sbcl-generations::checkpoint--start-watcher
+         generation pid (lambda (function &key name)
+                          (declare (ignore function name))
+                          (error "Watcher unavailable"))))
+      (test-assert (and warned (eq :ready (generation-status generation))
+                        (not sbcl-generations:*checkpoint-in-progress-p*))
+                   "watcher failure waits for success and clears the busy flag")
+      (test-assert (eq generation (generation-select store generation))
+                   "selection works after synchronous reaping"))))
+
 (defun run-tests ()
   "Run every sbcl-generations regression test."
   (setf *test-count* 0)
@@ -402,6 +427,8 @@ publishes it independently of the supervised restart mechanism."
            (tests--compatibility-reasons (merge-pathnames "compatibility/" root))
            (tests--selection (merge-pathnames "selection/" root))
            (tests--publication-collision (merge-pathnames "collision/" root))
+           #-win32
+           (tests--watcher-failure (merge-pathnames "watcher/" root))
            (tests--backend-validation (merge-pathnames "validation/" root))
            (tests--single-thread-preflight)
            (tests--restart-checkpoint (merge-pathnames "restart/" root))
